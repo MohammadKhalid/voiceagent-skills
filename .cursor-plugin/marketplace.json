@@ -1,0 +1,5 @@
+{
+  "name": "voiceagent",
+  "owner": { "name": "Mengary LLC" },
+  "plugins": [{ "name": "voiceagent-phone", "source": "./" }]
+}

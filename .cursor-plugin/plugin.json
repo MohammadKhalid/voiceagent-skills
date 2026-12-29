@@ -1,0 +1,11 @@
+{
+  "name": "voiceagent-phone",
+  "version": "1.0.0",
+  "description": "Lets your coding agent phone or text you. What it writes is spoken aloud on the call, and what you say comes back to it as text.",
+  "author": { "name": "Mengary LLC" },
+  "homepage": "https://www.voiceagent.chat/en/developers",
+  "repository": "https://github.com/MohammadKhalid/voiceagent-skills",
+  "license": "MIT",
+  "keywords": ["phone", "voice", "call", "sms", "notifications"],
+  "skills": "./skills"
+}

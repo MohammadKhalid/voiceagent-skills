@@ -1,0 +1,13 @@
+{
+  "name": "voiceagent",
+  "owner": { "name": "Mengary LLC", "url": "https://www.voiceagent.chat" },
+  "description": "Skills from VoiceAgent: give your coding agent a phone line to you.",
+  "plugins": [
+    {
+      "name": "voiceagent-phone",
+      "source": "./",
+      "description": "Lets your coding agent phone or text you. What it writes is spoken aloud on the call, and what you say comes back to it as text.",
+      "category": "productivity"
+    }
+  ]
+}
