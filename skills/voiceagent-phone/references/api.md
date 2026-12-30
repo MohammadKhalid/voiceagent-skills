@@ -31,6 +31,10 @@ A request that cannot be done answers with a 4xx status and
 Each event is given once. To read from a known point instead, pass `after=<id>`: you
 get every event with a higher id, whether or not it was given before.
 
+With `wake=1` you are given only a `call_started` for a call the owner placed. Everything
+else is kept for the agent that answers it. A service that waits for the owner to phone,
+and then starts an agent, asks this way (`phone.py answer`).
+
 ## With curl
 
 ```sh

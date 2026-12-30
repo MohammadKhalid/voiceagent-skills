@@ -12,6 +12,8 @@ What the owner says comes back from `listen` as text. `text` sends a text messag
     phone.py say "All done. Bye." --hangup
     phone.py hangup
     phone.py text "Deploy is green."
+    phone.py answer                    with no agent running: pick up when the owner phones, and start one
+    phone.py answer --install          the same, started at login and kept running
 
 Needs Python 3.8+ and nothing else. It only makes outgoing HTTPS requests.
 
@@ -24,6 +26,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
+import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -57,8 +62,9 @@ def _settings() -> Dict[str, str]:
     url = os.environ.get("VOICEAGENT_LINE_URL") or saved.get("url") or DEFAULT_URL
     if not key:
         raise Refused(
-            "No line key. The owner creates one at https://www.voiceagent.chat/dashboard/tools "
-            '("Agent phone line"). Then run: phone.py setup --key vl_...'
+            "No line key. On https://www.voiceagent.chat/dashboard the owner chooses "
+            '"Add your own agent" and copies its key. '
+            "Then run: phone.py setup --key vl_..."
         )
     return {"key": key, "url": url.rstrip("/")}
 
@@ -112,16 +118,23 @@ def _print_call(call: Optional[Dict[str, Any]]) -> None:
         print("(no call is open)")
 
 
-def _listen(timeout: float, until: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Wait for events. Returns {"events": [...], "call": {...} or None}."""
+def _listen(
+    timeout: float, until: Optional[List[str]] = None, wake: bool = False, ringing: bool = False
+) -> Dict[str, Any]:
+    """Wait for events. Returns {"events": [...], "call": {...} or None}.
+
+    With wake, only a call the owner placed is taken; everything else is left for the
+    agent that answers it. With ringing, also stop once the call is no longer ringing:
+    a listener running in the background may have been given that news first.
+    """
     deadline = time.monotonic() + timeout
     seen: List[Dict[str, Any]] = []
     call: Optional[Dict[str, Any]] = None
     while True:
         left = deadline - time.monotonic()
-        wait = max(0, min(POLL_SECONDS, int(left)))
+        wait = max(0, min(5 if ringing else POLL_SECONDS, int(left)))
         try:
-            answer = _request("GET", f"/events?wait={wait}", timeout=wait + 20)
+            answer = _request("GET", f"/events?wait={wait}" + ("&wake=1" if wake else ""), timeout=wait + 20)
         except Refused as error:
             if error.code != "NETWORK" or left <= 0:
                 raise
@@ -130,7 +143,7 @@ def _listen(timeout: float, until: Optional[List[str]] = None) -> Dict[str, Any]
         call = answer.get("call")
         seen.extend(answer.get("events") or [])
         wanted = [event for event in seen if until is None or event.get("type") in until]
-        if wanted or left <= 0:
+        if wanted or left <= 0 or (ringing and (call or {}).get("status") != "ringing"):
             return {"events": seen, "call": call}
 
 
@@ -175,14 +188,21 @@ def cmd_call(args: argparse.Namespace) -> int:
     print("Ringing the owner.")
     if args.no_wait:
         return 0
-    result = _listen(args.ring_timeout, until=["call_started", "call_ended"])
+    result = _listen(args.ring_timeout, until=["call_started", "call_ended"], ringing=True)
     if args.json:
         print(json.dumps(result))
     else:
         for event in result["events"]:
             _print_event(event)
+        status = (result["call"] or {}).get("status")
         if not result["events"]:
-            print("Still ringing. Run listen to find out what happens.")
+            # The news went to a listener in the background: say what the call is now.
+            if status == "live":
+                print("CALL STARTED: the owner picked up")
+            elif status == "ringing":
+                print("Still ringing. Run listen to find out what happens.")
+            else:
+                print("CALL ENDED: the call was not connected. Your background listener printed why.")
         _print_call(result["call"])
     return 0
 
@@ -222,6 +242,187 @@ def cmd_text(args: argparse.Namespace) -> int:
     answer = _request("POST", "/text", {"text": args.text})
     print(json.dumps(answer) if args.json else "Text sent. A reply arrives through listen.")
     return 0
+
+
+# ── Picking up when the owner phones ─────────────────────────────────────────
+
+SERVICE = "chat.voiceagent.phone"
+GREETINGS = {
+    "en": "Hi. One moment, I am starting your agent.",
+    "de": "Hallo. Einen Moment, ich starte deinen Agenten.",
+}
+NOT_STARTED = {
+    "en": "I could not start your agent. Please check the computer it runs on. Goodbye.",
+    "de": "Ich konnte deinen Agenten nicht starten. Bitte sieh auf dem Computer nach. Auf Wiederhören.",
+}
+AGENT_PROMPT = (
+    "The person you work for has just phoned you on your VoiceAgent phone line. The call is "
+    "live right now and they are waiting. They have been told that you are starting.\n\n"
+    "Use the voiceagent-phone skill. Its instructions are in {skill} and its script is run as: "
+    "{phone}\n\n"
+    'First run `say` with one short sentence that greets them and asks what they need. Then run '
+    "`listen`, and follow the skill's steps of a call until the matter is settled. End the call "
+    "yourself with `say ... --hangup`.\n\n"
+    "Nobody is at the screen to approve anything. Before something that cannot be undone, say "
+    "what you are about to do on the call and wait for a clear yes."
+)
+
+
+def _log(message: str) -> None:
+    print(time.strftime("%Y-%m-%d %H:%M:%S ") + message, flush=True)
+
+
+def _phone_command() -> str:
+    return f"{shlex.quote(sys.executable or 'python3')} {shlex.quote(str(Path(__file__).resolve()))}"
+
+
+def _agent_command(template: Optional[str], prompt: str) -> List[str]:
+    """The command that starts an agent with this prompt."""
+    if template:
+        parts = shlex.split(template)
+        if any("{prompt}" in part for part in parts):
+            return [part.replace("{prompt}", prompt) for part in parts]
+        return parts + [prompt]
+    claude = shutil.which("claude")
+    if not claude:
+        raise Refused(
+            "No agent to start. Install Claude Code, or name your agent's command with "
+            "--agent, for example: --agent 'codex exec {prompt}'"
+        )
+    # The agent may always use the phone. Everything else follows the owner's own settings.
+    return [claude, "-p", prompt, "--allowedTools", f"Bash({_phone_command()}:*)"]
+
+
+def _spoken(lines: Dict[str, str], language: str) -> str:
+    return lines.get((language or "en")[:2].lower(), lines["en"])
+
+
+def _answer_one(args: argparse.Namespace, language: str) -> None:
+    """The owner is on the line: say so, run an agent until it is done, then tidy up."""
+    _request("POST", "/say", {"text": args.greeting or _spoken(GREETINGS, language)})
+    prompt = AGENT_PROMPT.format(skill=Path(__file__).resolve().parent.parent / "SKILL.md", phone=_phone_command())
+    started = time.monotonic()
+    try:
+        command = _agent_command(args.agent, prompt)
+        _log("The owner phoned. Starting: " + command[0])
+        code = subprocess.call(command, cwd=args.dir or str(Path.home()), stdin=subprocess.DEVNULL)
+    except (OSError, Refused) as error:
+        _log(f"The agent could not be started: {error}")
+        code = 127
+    _log(f"The agent finished with code {code} after {int(time.monotonic() - started)} seconds.")
+    if not _request("GET", "/status").get("call"):
+        return
+    # The agent left the call open. Never leave the owner on a line nobody is on.
+    try:
+        if code != 0 and time.monotonic() - started < 20:
+            _request("POST", "/say", {"text": _spoken(NOT_STARTED, language), "hangup": True})
+        else:
+            _request("POST", "/hangup")
+    except Refused:
+        pass  # the call was already ending
+
+
+def _service_file() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "LaunchAgents" / f"{SERVICE}.plist"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user" / "voiceagent-phone.service"
+
+
+def _service_log() -> Path:
+    return CONFIG.parent / "answer.log"
+
+
+def _run(*command: str) -> int:
+    return subprocess.call(list(command), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _install(args: argparse.Namespace) -> int:
+    """Start `answer` at login and keep it running (launchd on macOS, systemd on Linux)."""
+    from xml.sax.saxutils import escape
+
+    _settings()  # refuse now when there is no key
+    _agent_command(args.agent, "")  # and when there is no agent to start
+    command = [sys.executable or "python3", str(Path(__file__).resolve()), "answer"]
+    folder = str(Path(args.dir or Path.home()).expanduser().resolve())
+    command += ["--dir", folder]
+    for name in ("agent", "greeting"):
+        if getattr(args, name):
+            command += [f"--{name}", getattr(args, name)]
+    path, log = _service_file(), _service_log()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    # The service starts with a bare PATH: give it the one that finds the agent now.
+    search = os.environ.get("PATH", "")
+    if sys.platform == "darwin":
+        words = "".join(f"<string>{escape(part)}</string>" for part in command)
+        path.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+            f'<plist version="1.0"><dict><key>Label</key><string>{SERVICE}</string>'
+            f"<key>ProgramArguments</key><array>{words}</array>"
+            f"<key>EnvironmentVariables</key><dict><key>PATH</key><string>{escape(search)}</string></dict>"
+            "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>30</integer>"
+            f"<key>StandardOutPath</key><string>{escape(str(log))}</string>"
+            f"<key>StandardErrorPath</key><string>{escape(str(log))}</string></dict></plist>\n"
+        )
+        target = f"gui/{os.getuid()}"
+        _run("launchctl", "bootout", f"{target}/{SERVICE}")
+        if _run("launchctl", "bootstrap", target, str(path)) != 0:
+            raise Refused(f"The service was written to {path}, but launchctl would not start it.")
+    elif sys.platform.startswith("linux"):
+        path.write_text(
+            "[Unit]\nDescription=VoiceAgent phone: pick up when the owner phones\n\n"
+            f"[Service]\nExecStart={' '.join(shlex.quote(part) for part in command)}\n"
+            f"Environment=PATH={search}\nRestart=always\nRestartSec=30\n"
+            f"StandardOutput=append:{log}\nStandardError=append:{log}\n\n"
+            "[Install]\nWantedBy=default.target\n"
+        )
+        _run("systemctl", "--user", "daemon-reload")
+        if _run("systemctl", "--user", "enable", "--now", path.name) != 0:
+            raise Refused(f"The service was written to {path}, but systemctl would not start it.")
+    else:
+        raise Refused("Installing works on macOS and Linux. Here, keep `phone.py answer` running yourself.")
+    print(f"Installed. The owner can phone the line at any time, and an agent starts in {folder}.")
+    print(f"Its log is {log}. Remove it with: phone.py answer --uninstall")
+    return 0
+
+
+def _uninstall() -> int:
+    path = _service_file()
+    if sys.platform == "darwin":
+        _run("launchctl", "bootout", f"gui/{os.getuid()}/{SERVICE}")
+    elif sys.platform.startswith("linux"):
+        _run("systemctl", "--user", "disable", "--now", path.name)
+    existed = path.exists()
+    if existed:
+        path.unlink()
+    print("Removed." if existed else "It was not installed.")
+    return 0
+
+
+def cmd_answer(args: argparse.Namespace) -> int:
+    if args.uninstall:
+        return _uninstall()
+    if args.install:
+        return _install(args)
+    if args.dir:
+        args.dir = str(Path(args.dir).expanduser())
+        if not Path(args.dir).is_dir():
+            raise Refused(f"There is no folder {args.dir}.")
+    _agent_command(args.agent, "")  # refuse now, not when the phone rings
+    language = str(_request("GET", "/status").get("language") or "en")
+    _log("Waiting for the owner to phone. Stop with Ctrl+C.")
+    while True:
+        try:
+            result = _listen(3000, wake=True)
+            call = result.get("call") or {}
+            ours = [e for e in result["events"] if e.get("call_id") and e.get("call_id") == call.get("call_id")]
+            if ours and call.get("status") == "live":
+                _answer_one(args, language)
+        except Refused as error:
+            # The line may be down or the key replaced: keep trying, slowly.
+            _log(f"REFUSED{f' ({error.code})' if error.code else ''}: {error}")
+            time.sleep(30)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -264,6 +465,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     text = commands.add_parser("text", help="send the owner a text message")
     text.add_argument("text")
     text.set_defaults(run=cmd_text)
+
+    answer = commands.add_parser("answer", help="with no agent running, start one when the owner phones")
+    answer.add_argument("--dir", help="the folder the agent starts in (default: your home folder)")
+    answer.add_argument(
+        "--agent",
+        help="the command that starts your agent; {prompt} is replaced by what it is told "
+        "(default: claude -p, allowed to use the phone)",
+    )
+    answer.add_argument("--greeting", help="what the owner hears while the agent starts")
+    answer.add_argument("--install", action="store_true", help="start at login and keep running")
+    answer.add_argument("--uninstall", action="store_true", help="remove what --install set up")
+    answer.set_defaults(run=cmd_answer)
 
     args = parser.parse_args(argv)
     try:

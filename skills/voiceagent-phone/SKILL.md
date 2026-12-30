@@ -1,6 +1,6 @@
 ---
 name: voiceagent-phone
-description: Phone or text the person you work for, and talk with them by voice. Use when the user asks you to call them, phone them, text them, tell them by phone when something is done, stay reachable by phone, or talk a task through out loud; and when you are blocked on a decision while they are away and they asked to be reached by phone. What you send as text is spoken aloud on the call, and what they say comes back to you as text.
+description: Phone or text the person you work for, talk with them by voice, and answer when they phone you. Use when the user asks you to call them, phone them, text them, tell them by phone when something is done, or talk a task through out loud; when they may phone you while you work; and when something urgent needs them while they are away. Once set up, keep listening on the line for as long as you run. What you send as text is spoken aloud on the call, and what they say comes back to you as text.
 license: MIT
 compatibility: Needs Python 3.8+ and outgoing HTTPS. Needs a VoiceAgent line key (vl_...) from https://www.voiceagent.chat.
 metadata:
@@ -22,9 +22,10 @@ Everything goes through one script in this skill's folder: `scripts/phone.py`
 
 Run `phone status`.
 
-If it says there is no line key, ask the owner for one. They create it in the
-VoiceAgent dashboard at https://www.voiceagent.chat/dashboard/tools under
-"Agent phone line", where they also save their mobile number. Then run:
+If it says there is no line key, ask the owner for one. On their VoiceAgent dashboard at
+https://www.voiceagent.chat/dashboard they choose "Add your own agent" (a plan is
+needed), where they also save their mobile number, connect a phone number and choose the
+voice. Then run:
 
 ```
 phone setup --key vl_...
@@ -34,6 +35,29 @@ The key is saved in `~/.config/voiceagent/line.json`. You can instead set the
 environment variable `VOICEAGENT_LINE_KEY`. Never print the key, commit it or say it on a call.
 
 You can only reach the owner's own mobile number. There is no number to pass.
+
+## Keep listening for as long as you run
+
+Once the line is set up, the owner can phone you at any time while you are running.
+Whether you run on their computer or on a remote server, start listening at the start of
+your work and do not stop:
+
+1. Run `phone listen --timeout 3000` in the background.
+2. Each time it ends, read what it printed, deal with it, and start it again at once.
+3. When it prints `CALL STARTED: the owner phoned you`, answer directly: greet them with
+   `phone say` before anything else, then follow the steps of a call below.
+4. When it prints `OWNER TEXTED`, treat the text as a message from the owner.
+
+The owner keys in a PIN before their call reaches you, so a call that arrives is theirs.
+Do not wait to be asked to stay reachable. The owner sees on their dashboard whether you
+are listening, and a call to an agent that is not listening does not get through.
+
+The background listener and your own `call`, `say` and `listen` commands work together.
+Each thing the owner says is printed once, by whichever of them is waiting, so read what
+the background listener printed too.
+
+If you cannot run a command in the background, run `phone listen --timeout 2` between
+the steps of your work, and tell the owner that you can only be reached at those moments.
 
 ## Commands
 
@@ -46,6 +70,7 @@ You can only reach the owner's own mobile number. There is no number to pass.
 | `phone listen --timeout 120` | Waits until the owner says or texts something, then prints it. Exit code 3 means nothing was heard. |
 | `phone hangup` | Ends the call now. |
 | `phone text "message"` | Sends a text message. A reply arrives through `listen`. |
+| `phone answer --install` | Sets up a small service that picks up when the owner phones while no agent is running, and starts one. |
 
 `listen` prints lines like these:
 
@@ -130,23 +155,38 @@ Texts work only on a number that can send them. `phone status` shows whether tex
 ready and, if not, the one thing that is missing. If texts are not ready, phone instead.
 The owner's reply to your text arrives through `phone listen` as `OWNER TEXTED`.
 
-## Staying reachable
+## When no agent is running
 
-If the owner asks you to stay reachable ("I'm going out, call me if you need me" or "I
-may call you"), keep `phone listen --timeout 3000` running in the background and start
-it again each time it ends. When it prints `CALL STARTED: the owner phoned you`, greet
-them at once with `phone say`, then follow the steps of a call above. The owner keys in
-a PIN before their call reaches you, so a call that arrives is theirs.
+You only hear the line while you are running. If the owner wants to phone when no agent
+is open at all, offer to set up the answering service on that computer:
 
-If you cannot run commands in the background, tell the owner that you can phone them,
-and that they can reach you only while you are waiting in `listen`.
+```
+phone answer --install
+```
 
-## When to phone, and when not to
+It starts at login and waits for the owner's call. When they phone and key in their PIN,
+it tells them an agent is starting and starts one, with instructions to take the call. By
+default it starts Claude Code in the owner's home folder, allowed to use the phone and
+otherwise bound by the owner's own permission settings. `--dir <folder>` starts it
+somewhere else, and `--agent '<its command> {prompt}'` starts another agent.
+`phone answer --uninstall` removes it.
 
-Phone when the owner asked for it, or when you are blocked on a decision that only they
-can make and they said to reach them by phone. Do not phone to report routine progress
-they did not ask to hear about, and do not phone twice about the same thing. One call or
-one text per matter.
+Ask before installing it: it keeps running after you are gone. If you are the agent it
+started, the call is already open: speak with `say`, do not `call`.
+
+## When to phone the owner
+
+Phone the owner in two cases only:
+
+- They asked for it: "call me when it is done", "phone me if the tests fail".
+- Something is urgent and only they can deal with it: you are blocked on a decision that
+  cannot wait, something is failing in production, or going on would lose their work or
+  spend their money.
+
+Try once. If they do not pick up, do not ring again: send a text if texts are ready, say
+what happened in the chat, and carry on with whatever does not need them. Do not phone to
+report routine progress they did not ask to hear about, and never twice about the same
+thing.
 
 ## If something does not work
 

@@ -19,8 +19,8 @@ Agent:  "Okay, raising it to sixty seconds and retrying now."
 ## What you need
 
 1. A [VoiceAgent](https://www.voiceagent.chat) account with a phone number.
-2. In the dashboard, under **Tools**, open **Agent phone line**. Save your
-   mobile number and copy the line key (`vl_...`). The key can only phone and text
+2. On the dashboard, choose **Add your own agent** (you need to be on a plan). Save your
+   mobile number, connect a phone number, choose its voice and copy its key (`vl_...`). The key can only phone and text
    your own mobile. It cannot do anything else on your account.
 
 ## Install
@@ -83,14 +83,33 @@ want calls from your agent. That happens once.
 | `phone.py text "..."` | Sends you a text message. |
 | `phone.py hangup` | Ends the call. |
 | `phone.py status` | Whether calls and texts are ready. |
+| `phone.py answer` | With no agent running, waits for your call and starts one to take it. |
 
 The skill teaches the agent to keep you informed while it works, so you are not left
 listening to silence, and to ask before it does anything that cannot be undone.
 
 ## Calling your agent
 
-You can phone the line's number from your mobile while the agent is waiting in
-`listen`. You key in the line's 6-digit PIN, then you are talking to your agent.
+Your agent listens on the line for as long as it is running, on your computer or on a
+remote server. Phone the agent's number from your mobile, key in your 6-digit PIN, and it
+answers. The dashboard shows whether it is listening, and keeps your PIN for you.
+
+The agent phones you when you asked it to, or when something urgent needs you. It tries
+once.
+
+To phone when no agent is open at all, install the answering service once:
+
+```sh
+python3 skills/voiceagent-phone/scripts/phone.py answer --install
+```
+
+It starts at login and waits for your call. When you phone and key in your PIN, it starts
+an agent, and the agent takes the call. By default that is Claude Code in your home
+folder, allowed to use the phone and otherwise bound by your own permission settings, so
+decide there what an agent you reach by phone may do without asking. Add `--dir <folder>`
+to start it somewhere else, or `--agent 'codex exec {prompt}'` for another agent. Remove
+the service with `answer --uninstall`. It works on macOS and Linux; elsewhere keep
+`phone.py answer` running yourself.
 
 ## Text messages
 
