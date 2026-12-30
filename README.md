@@ -19,7 +19,7 @@ Agent:  "Okay, raising it to sixty seconds and retrying now."
 ## What you need
 
 1. A [VoiceAgent](https://www.voiceagent.chat) account with a phone number.
-2. On the dashboard, choose **Add your own agent** (you need to be on a plan). Save your
+2. On the dashboard, choose **Add your own agent** (you need call minutes, which a plan includes). Save your
    mobile number, connect a phone number, choose its voice and copy its key (`vl_...`). The key can only phone and text
    your own mobile. It cannot do anything else on your account.
 

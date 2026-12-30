@@ -23,8 +23,8 @@ Everything goes through one script in this skill's folder: `scripts/phone.py`
 Run `phone status`.
 
 If it says there is no line key, ask the owner for one. On their VoiceAgent dashboard at
-https://www.voiceagent.chat/dashboard they choose "Add your own agent" (a plan is
-needed), where they also save their mobile number, connect a phone number and choose the
+https://www.voiceagent.chat/dashboard they choose "Add your own agent" (call minutes
+are needed, which a plan includes), where they also save their mobile number, connect a phone number and choose the
 voice. Then run:
 
 ```
